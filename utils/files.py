@@ -8,7 +8,7 @@ from typing import Optional
 
 from PIL import Image
 
-from config import ALLOWED_IMAGE_EXT, BASE_DIR, MAX_IMAGE_MB, UPLOAD_DIR
+from config import ALLOWED_IMAGE_EXT, BASE_DIR, MAX_IMAGE_MB, STORAGE_ROOT, UPLOAD_DIR
 
 
 def save_image(uploaded) -> tuple[Optional[str], Optional[str]]:
@@ -32,15 +32,18 @@ def save_image(uploaded) -> tuple[Optional[str], Optional[str]]:
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     target = UPLOAD_DIR / f"{uuid.uuid4().hex}{ext}"  # random name: no path tricks
     target.write_bytes(data)
-    return str(target.relative_to(BASE_DIR)), None
+    return str(target.relative_to(STORAGE_ROOT)), None
 
 
 def resolve(path: Optional[str]) -> Optional[Path]:
     """Absolute path of a stored image if it still exists."""
     if not path:
         return None
-    p = BASE_DIR / path
-    return p if p.exists() else None
+    for root in (STORAGE_ROOT, BASE_DIR):  # BASE_DIR keeps pre-migration paths working
+        p = root / path
+        if p.exists():
+            return p
+    return None
 
 
 def remove_image(path: Optional[str]) -> None:

@@ -75,38 +75,47 @@ The information is not sold and is not used for advertising or profiling.
 
 ## 6. Storage, retention and deletion
 
-**Storage.** Data is kept in a local SQLite file (`data/findmate.db`) and the `uploads/` folder on the machine that
-runs the app. Neither is encrypted by the application, and the app creates no backups. The files are excluded from
-Git (`.gitignore`) so they are not published with the source code. On hosts with temporary storage (this includes
-Streamlit Community Cloud) the data may be lost when the app restarts or is redeployed.
+**Storage.** Data is kept in a local SQLite file (`data/findmate.db`) and the `uploads/` folder. The storage root is
+configurable: set `FINDMATE_STORAGE_ROOT` (and optionally `FINDMATE_BACKUP_DIR`) to move the database, the photos and
+the backups to an external or persistent volume; the paths inside the database are relative, so a migrated copy keeps
+working after a restart. Neither the database nor the images are encrypted by the application. The files are excluded
+from Git (`.gitignore`) so they are not published with the source code.
 
-**Retention.**
-- There is **no automatic deletion**. A report stays until it is deleted.
-- Resolved cases (including the contact details) also stay in the database.
-- ⚠ **Not implemented:** a retention period, automatic clean-up, or anonymisation of resolved cases.
+**Backups (implemented).** The app writes one ZIP backup per day (database + uploaded photos) into `backups/` and keeps
+the newest **7**; older archives are removed automatically. An administrator can also trigger a backup, download the
+list, and restore any archive from **Admin Dashboard → Data & privacy**.
+
+**Retention (implemented, administrator-triggered).** Resolved reports older than the retention window (default
+`FINDMATE_RETENTION_DAYS=90`) can be processed in **Admin Dashboard → Data & privacy** either by *anonymising* them
+(contact details and photo removed, report kept for statistics) or by *deleting* them completely. The operation is
+recorded in the audit log.
 
 **Deletion.**
 - *Implemented:* in **Manage Reports** a person can permanently delete a report. This removes the report row (including
   the contact details and embedding), the matches linked to it, and its image file. A confirmation dialog is shown first.
-- ⚠ **Not implemented:** an administrator "delete" function, verified identity checks for deletion/access requests,
-  and a data-export tool for a person's data (an admin can only download a CSV of all reports).
-- Until those exist, a deletion request sent to the privacy contact below can only be handled **manually** by the
-  operator, who must edit the database directly.
+- *Implemented:* an administrator can delete **or anonymise** any single report by ID from
+  **Admin Dashboard → Data & privacy**; both actions are written to the audit log.
+- ⚠ **Still missing:** verified identity checks for deletion/access requests, and a data-export tool for one person's
+  data (an admin can only download a CSV of all reports).
+
+**Audit log (implemented).** Resolving a case, re-opening it, deleting, anonymising, backing up, restoring and retention
+clean-up all append a row (action, actor, report/match id, timestamp) to the `audit_log` table, shown in
+**Admin Dashboard → Data & privacy**.
 
 ## 7. What still needs to be implemented
 
 Before real personal data is collected, the project owner should complete the following.
 
 - [ ] **Add a real privacy contact** (see section 9) and decide who answers requests, and within what time.
-- [ ] Define and enforce a **retention period** (for example, auto-delete open reports after N days and resolved
-      cases after N days).
-- [ ] Add an **admin delete / anonymise** tool so deletion requests can be handled inside the app.
+- [x] Define and enforce a **retention period** (resolved cases older than N days are anonymised or deleted).
+- [x] Add an **admin delete / anonymise** tool so deletion requests can be handled inside the app.
 - [ ] Add **verification** (for example, an e-mailed code) before showing or changing reports in "Manage Reports".
 - [ ] Add a **privacy notice and consent checkbox** on the report forms and a link to this document inside the app.
 - [ ] Make the reporter's **name optional or private**.
 - [ ] **Strip EXIF/metadata** from uploaded images.
 - [ ] **Self-host the fonts** (see section 8) so no request goes to Google.
-- [ ] Add **encryption at rest and backups**, individual admin accounts and **access logging**.
+- [x] Add **backups** (daily ZIP, 7 kept) and **access logging** (`audit_log`); encryption at rest and individual admin
+      accounts are still missing.
 - [ ] Document a **data-breach response process**.
 - [ ] Have the policy **reviewed against applicable law** (lawful basis, international transfers, children's data).
 

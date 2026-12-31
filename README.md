@@ -210,6 +210,8 @@ Contact details (e-mail, phone) are visible to administrators only. The administ
 |---------|-------|---------|
 | Admin password | `ADMIN_PASSWORD` in Streamlit secrets, or `FINDMATE_ADMIN_PASSWORD` environment variable | *none - admin locked* |
 | Model, thresholds, bonuses, categories, field limits | `config.py` | `all-MiniLM-L6-v2`, threshold 0.60, bonuses 0.05 / 0.04 |
+| Storage root (database + uploads) | `FINDMATE_STORAGE_ROOT` environment variable | source folder |
+| Backup folder / retention / 保留份数 | `FINDMATE_BACKUP_DIR`, `FINDMATE_RETENTION_DAYS`, `BACKUP_KEEP` | `<storage>/backups`, 90 天, 7 份 |
 | Theme, upload limit, usage statistics | `.streamlit/config.toml` | light theme, 5 MB, statistics off |
 
 ## Testing
@@ -264,15 +266,18 @@ Real screenshots will be added to the [`screenshots/`](screenshots/) folder. The
 - **No user accounts.** Reports are managed by e-mail address without verification, and admin access is one shared password.
 - **Reporter names are public** on report cards; e-mail and phone are admin-only.
 - Uploaded photos are stored and shown but are **not used for matching**, and their metadata (EXIF) is not stripped.
-- SQLite on temporary hosting is not durable; there is no backup, retention policy or admin delete tool yet (see [PRIVACY.md](PRIVACY.md)).
+- SQLite on temporary hosting is not durable by default; the app now writes a daily ZIP backup (7 kept) and supports an
+  external `FINDMATE_STORAGE_ROOT`, but the backup still lives on the same machine unless you point it elsewhere.
 - Matching is recomputed in full after each change: fine for thousands of reports, not millions.
 - English-language descriptions work best (the embedding model is English-centric).
 - Google Fonts are loaded from Google's servers, which shares the visitor's IP address with Google.
 
 ## Future improvements
 
-- Real authentication: individual accounts, e-mail verification for *Manage Reports*, admin roles and audit logs.
-- Durable storage (for example PostgreSQL or cloud storage) with backups, retention rules and an admin delete / anonymise tool.
+- Real authentication: individual accounts, e-mail verification for *Manage Reports*, admin roles and audit logs
+  (the audit log itself already records resolve / re-open / delete / anonymise / backup actions).
+- Durable storage (for example PostgreSQL or cloud storage). Done so far: configurable storage root, daily ZIP backups
+  (7 kept), a retention policy and an admin delete / anonymise tool.
 - Image similarity (CLIP-style embeddings) in addition to text, and EXIF stripping.
 - Notifications by e-mail/SMS when a likely match appears.
 - Multilingual embedding model, self-hosted fonts, and an in-app privacy notice with consent.

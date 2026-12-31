@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 
 import numpy as np
@@ -39,6 +39,16 @@ CREATE TABLE IF NOT EXISTS matches (
     UNIQUE (lost_id, found_id)
 );
 CREATE INDEX IF NOT EXISTS idx_items_kind_status ON items(kind, status);
+CREATE TABLE IF NOT EXISTS audit_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    action     TEXT NOT NULL,
+    actor      TEXT NOT NULL DEFAULT 'admin',
+    item_id    INTEGER,
+    match_id   INTEGER,
+    detail     TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at);
 """
 
 
@@ -67,6 +77,9 @@ def init_db() -> None:
         cols = {r[1] for r in conn.execute('PRAGMA table_info(items)')}
         if 'contact_number' not in cols:
             conn.execute("ALTER TABLE items ADD COLUMN contact_number TEXT NOT NULL DEFAULT ''")
+        if 'resolved_at' not in cols:
+            # 结案时间用于数据保留期判定；历史数据以 created_at 兜底。
+            conn.execute("ALTER TABLE items ADD COLUMN resolved_at TEXT")
 
 
 def _now() -> str:
@@ -183,27 +196,31 @@ def list_matches(status: Optional[str] = None, min_score: float = 0.0) -> list[d
         return [dict(r) for r in conn.execute(sql, args).fetchall()]
 
 
-def resolve_match(match_id: int) -> None:
+def resolve_match(match_id: int, actor: str = "admin") -> None:
     """Mark a match resolved and close both underlying reports."""
+    stamp = _now()
     with connect() as conn:
-        row = conn.execute("SELECT lost_id, found_id FROM matches WHERE id=?",
+        row = conn.execute("SELECT lost_id, found_id, score FROM matches WHERE id=?",
                            (match_id,)).fetchone()
         if not row:
             return
         conn.execute("UPDATE matches SET status='resolved' WHERE id=?", (match_id,))
-        conn.execute("UPDATE items SET status='resolved' WHERE id IN (?,?)",
-                     (row["lost_id"], row["found_id"]))
+        conn.execute("UPDATE items SET status='resolved', resolved_at=? WHERE id IN (?,?)",
+                     (stamp, row["lost_id"], row["found_id"]))
         # Other pending matches involving closed items are no longer actionable.
         conn.execute("""DELETE FROM matches WHERE status='pending'
                         AND (lost_id IN (?,?) OR found_id IN (?,?))""",
                      (row["lost_id"], row["found_id"], row["lost_id"], row["found_id"]))
+        _log_audit(conn, "resolve", actor, item_id=row["lost_id"], match_id=match_id,
+                   detail=f"found_id={row['found_id']}, score={row['score']:.4f}")
 
 
-def reopen_item(item_id: int) -> None:
+def reopen_item(item_id: int, actor: str = "admin") -> None:
     with connect() as conn:
-        conn.execute("UPDATE items SET status='open' WHERE id=?", (item_id,))
+        conn.execute("UPDATE items SET status='open', resolved_at=NULL WHERE id=?", (item_id,))
         conn.execute("DELETE FROM matches WHERE status='resolved' AND (lost_id=? OR found_id=?)",
                      (item_id, item_id))
+        _log_audit(conn, "reopen", actor, item_id=item_id, detail="重新打开结案报告")
 
 
 def stats(min_score: float) -> dict:
@@ -218,3 +235,60 @@ def stats(min_score: float) -> dict:
                          (min_score,)),
             "resolved": q("SELECT COUNT(*) FROM matches WHERE status='resolved'"),
         }
+
+
+# ------------------------------------------------------------------ audit
+def _log_audit(conn, action: str, actor: str = "admin", item_id=None,
+               match_id=None, detail: str = "") -> None:
+    """Write one audit row inside an existing transaction."""
+    conn.execute(
+        """INSERT INTO audit_log (action,actor,item_id,match_id,detail,created_at)
+           VALUES (?,?,?,?,?,?)""",
+        (action, actor, item_id, match_id, detail, _now()),
+    )
+
+
+def log_audit(action: str, actor: str = "admin", item_id=None,
+              match_id=None, detail: str = "") -> None:
+    with connect() as conn:
+        _log_audit(conn, action, actor, item_id, match_id, detail)
+
+
+def list_audit(limit: int = 100) -> list[dict]:
+    with connect() as conn:
+        rows = conn.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?",
+                            (limit,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+# ------------------------------------------------------- retention / privacy
+def anonymize_item(item_id: int, actor: str = "admin") -> Optional[str]:
+    """Clear contact details (and drop the photo) while keeping the report.
+
+    Returns the image path that was detached so the caller can delete the file,
+    or None when the report does not exist.
+    """
+    with connect() as conn:
+        row = conn.execute("SELECT image_path FROM items WHERE id=?", (item_id,)).fetchone()
+        if not row:
+            return None
+        conn.execute(
+            """UPDATE items SET contact_name='', contact_email='', contact_number='',
+               image_path=NULL WHERE id=?""",
+            (item_id,),
+        )
+        _log_audit(conn, "anonymize", actor, item_id=item_id, detail="清除联系方式与照片")
+    return row["image_path"]
+
+
+def resolved_before(days: int) -> list[dict]:
+    """Resolved reports whose closing time is older than `days`."""
+    cutoff = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+    with connect() as conn:
+        rows = conn.execute(
+            """SELECT * FROM items
+               WHERE status='resolved' AND COALESCE(resolved_at, created_at) < ?
+               ORDER BY id""",
+            (cutoff,),
+        ).fetchall()
+    return [dict(r) for r in rows]

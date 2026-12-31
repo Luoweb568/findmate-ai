@@ -8,11 +8,11 @@ import streamlit as st
 
 from ai.embedder import ModelLoadError
 from ai.matcher import confidence_label, embedding_for, semantic_search
-from config import CATEGORIES, MAX_DESC_LEN, MAX_NAME_LEN
+from config import BACKUP_KEEP, CATEGORIES, MAX_DESC_LEN, MAX_NAME_LEN, RETENTION_DAYS
 from data.sample_data import load_samples
 from database import db
 from frontend import ui
-from utils import auth, files
+from utils import auth, files, maintenance
 from utils.validation import clean, validate_report
 
 IMG_TYPES = ["png", "jpg", "jpeg", "webp"]
@@ -313,6 +313,7 @@ def _confirm_delete(it: dict) -> None:
     if yes.button("Yes, delete", key=f"yes_{it['id']}", type="primary"):
         files.remove_image(it["image_path"])
         db.delete_item(it["id"])
+        db.log_audit("delete", actor="user", item_id=it["id"], detail="用户删除本人报告")
         ui.safe_run_matching()
         st.session_state["manage_flash"] = "🗑️ Report deleted successfully."
         st.rerun()
@@ -351,6 +352,110 @@ def _confirm_resolve(m: dict) -> None:
         st.rerun()
     if no.button("Cancel", key=f"rs_no_{m['id']}"):
         st.rerun()
+
+
+@st.dialog("Restore this backup?")
+def _confirm_restore(name: str) -> None:
+    st.markdown(f"**{name}**")
+    st.warning("当前数据库与上传图片将被备份内容覆盖，操作会写入审计日志。")
+    yes, no = st.columns(2)
+    if yes.button("Yes, restore", key="rst_yes", type="primary"):
+        items, resolved = maintenance.restore_backup(maintenance.backup_dir() / name)
+        st.session_state["admin_flash"] = f"已恢复到 {name}：{items} 条报告，其中结案 {resolved} 条。"
+        st.rerun()
+    if no.button("Cancel", key="rst_no"):
+        st.rerun()
+
+
+@st.dialog("清理超期结案报告？")
+def _confirm_purge(days: int, mode: str) -> None:
+    rows = db.resolved_before(days)
+    action = "匿名化（清除联系方式与照片，保留报告）" if mode == "anonymize" else "彻底删除报告与配对"
+    st.markdown(f"结案超过 **{days}** 天的报告共 **{len(rows)}** 条，将执行：{action}。")
+    st.warning("该操作不可撤销，处理结果会写入审计日志。")
+    yes, no = st.columns(2)
+    if yes.button("Yes, process", key="pg_yes", type="primary"):
+        result = maintenance.purge_expired(days, mode)
+        st.session_state["admin_flash"] = f"已处理 {result['count']} 条超期结案报告（{result['mode']}）。"
+        st.rerun()
+    if no.button("Cancel", key="pg_no"):
+        st.rerun()
+
+
+@st.dialog("删除这条报告？")
+def _confirm_admin_delete(item_id: int) -> None:
+    item = db.get_item(item_id)
+    if not item:
+        st.error("没有该编号的报告。")
+        return
+    st.markdown(f"将永久删除 **#{item['id']} · {item['name']}** 及其关联配对与照片。")
+    st.warning("该操作不可撤销，结果会写入审计日志。")
+    yes, no = st.columns(2)
+    if yes.button("Yes, delete", key="ad_yes", type="primary"):
+        maintenance.delete_report(item_id)
+        st.session_state["admin_flash"] = f"报告 #{item_id} 已删除。"
+        st.rerun()
+    if no.button("Cancel", key="ad_no"):
+        st.rerun()
+
+
+def _privacy_tab() -> None:
+    """P1：外部存储、每日备份、保留期、删除／匿名化与审计日志。"""
+    paths = maintenance.storage_paths()
+    ui.section("存储位置")
+    st.caption(f"存储根目录 `{paths['storage_root']}`　·　数据库 `{paths['database']}`")
+    st.caption(f"备份目录 `{paths['backups']}`　·　通过环境变量 FINDMATE_STORAGE_ROOT／"
+               "FINDMATE_BACKUP_DIR 可迁移到外部存储，重启后报告、图片与结案状态保持不变。")
+
+    ui.section("备份与恢复")
+    if st.button("💾  立即备份", key="do_backup"):
+        archive = maintenance.backup_now()
+        st.session_state["admin_flash"] = f"备份完成：{archive.name}（保留最近 {BACKUP_KEEP} 份）"
+        st.rerun()
+    backups = maintenance.list_backups()
+    if not backups:
+        st.info("暂无备份。应用每天首次启动时会自动备份一次，也可随时手动备份。")
+    else:
+        st.dataframe(pd.DataFrame(backups), hide_index=True)
+        names = [b["文件"] for b in backups]
+        sel = st.selectbox("选择要恢复的备份", names, key="restore_pick")
+        if st.button("♻️  恢复到该备份", key="do_restore"):
+            _confirm_restore(sel)
+
+    ui.section("保留期与删除")
+    st.caption(f"默认保留期为 {RETENTION_DAYS} 天，仅处理已结案报告。")
+    d1, d2 = st.columns([1, 2])
+    days = d1.number_input("保留天数", min_value=1, max_value=3650, value=RETENTION_DAYS, step=1)
+    mode = d2.radio("处理方式", ["anonymize", "delete"],
+                    format_func=lambda m: "匿名化（保留报告）" if m == "anonymize" else "彻底删除",
+                    horizontal=True, key="purge_mode")
+    if st.button("🧹  清理超期结案报告", key="do_purge"):
+        _confirm_purge(int(days), mode)
+
+    ui.section("按编号处理单条报告")
+    rid = st.number_input("报告编号", min_value=0, step=1, value=0, key="maint_id",
+                          label_visibility="collapsed", placeholder="报告编号")
+    b1, b2 = st.columns(2)
+    if b1.button("🕶️  匿名化该报告", key="do_anon"):
+        if rid and maintenance.anonymize_report(int(rid)):
+            st.session_state["admin_flash"] = f"报告 #{int(rid)} 已匿名化：联系方式与照片已清除。"
+            st.rerun()
+        else:
+            st.error("没有该编号的报告。")
+    if b2.button("🗑️  删除该报告", key="do_admin_del"):
+        if rid:
+            _confirm_admin_delete(int(rid))
+        else:
+            st.error("请先填写报告编号。")
+
+    ui.section("审计日志（最近 100 条）")
+    logs = db.list_audit(100)
+    if not logs:
+        st.caption("暂无记录。结案、重新打开、删除、匿名化、备份与清理都会记入此处。")
+    else:
+        df = pd.DataFrame(logs)[["created_at", "action", "actor", "item_id", "match_id", "detail"]]
+        df.columns = ["时间", "动作", "操作人", "报告", "配对", "详情"]
+        st.dataframe(df, hide_index=True)
 
 
 def admin_dashboard() -> None:
@@ -401,7 +506,7 @@ def admin_dashboard() -> None:
         ("Pending Matches", s["matches"], "✨", f"≥ {_threshold():.0%}", "#56B4E9", "#E3F4FD"),
         ("Resolution Rate", f"{rate:.0%}", "📈", "resolved / lost reports", "#0A1F44", "#E3E8F2")])
 
-    t1, t2, t3 = st.tabs(["✨ Matches", "🗂️ All reports", "📊 Statistics"])
+    t1, t2, t3, t4 = st.tabs(["✨ Matches", "🗂️ All reports", "📊 Statistics", "🛠️ Data & privacy"])
     with t1:
         pending = db.list_matches("pending", _threshold())
         if not pending:
@@ -457,3 +562,5 @@ def admin_dashboard() -> None:
             if all_m:
                 ui.section("Match confidence distribution")
                 st.bar_chart(pd.Series([confidence_label(m["score"]) for m in all_m]).value_counts())
+    with t4:
+        _privacy_tab()

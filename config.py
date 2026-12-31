@@ -1,10 +1,23 @@
 """Central configuration for FindMate AI."""
+import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
-DATA_DIR = BASE_DIR / "data"
-UPLOAD_DIR = BASE_DIR / "uploads"
+
+# --- Storage -------------------------------------------------------------
+# 数据与图片的存放根目录。默认在源码目录下，可用环境变量指向外部/持久化存储，
+# 迁移时只需复制整个目录并在新实例上设置相同的 FINDMATE_STORAGE_ROOT。
+STORAGE_ROOT = Path(os.getenv("FINDMATE_STORAGE_ROOT", str(BASE_DIR))).expanduser().resolve()
+DATA_DIR = STORAGE_ROOT / "data"
+UPLOAD_DIR = STORAGE_ROOT / "uploads"
 DB_PATH = DATA_DIR / "findmate.db"
+
+# 备份目录与保留份数（默认每日一份，最多保留 7 份，超出后删除最旧的一份）。
+BACKUP_DIR = Path(os.getenv("FINDMATE_BACKUP_DIR", str(STORAGE_ROOT / "backups"))).expanduser().resolve()
+BACKUP_KEEP = 7
+
+# 已结案报告的数据保留期（天）。超过该天数的结案记录可被清理或匿名化。
+RETENTION_DAYS = int(os.getenv("FINDMATE_RETENTION_DAYS", "90"))
 
 APP_NAME = "FindMate AI"
 APP_TAGLINE = "Intelligent Lost & Found Matching"

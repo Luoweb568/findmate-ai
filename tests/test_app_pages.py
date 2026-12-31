@@ -113,5 +113,6 @@ def test_admin_pages_work_after_login(isolated_db):
     at.text_input[0].set_value(PW)
     at.button[0].click().run()
     assert not at.exception
-    assert len(at.tabs) == 3
+    assert len(at.tabs) == 4  # Matches / All reports / Statistics / Data & privacy
+    assert [t.label for t in at.tabs][-1] == "🛠️ Data & privacy"
     assert any("Mark as resolved" in b.label for b in at.button)
